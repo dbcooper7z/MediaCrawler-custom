@@ -57,3 +57,10 @@ for non-commercial learning and research.
 - This avoids failed origin-video requests and reduces crawl time.
 - Live Photo downloading is unchanged.
 
+## Distinguish Live Photo filenames
+
+- Ordinary images use `p001`, `p002`, and so on.
+- Ordinary videos use `v001`, `v002`, and so on.
+- Live Photo still images and motion videos share `l001`, `l002`, and so on.
+- Live Photo still images remain in `images`; motion videos remain in `videos`.
+
