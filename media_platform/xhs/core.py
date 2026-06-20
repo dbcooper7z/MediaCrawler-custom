@@ -627,7 +627,17 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
         complete = True
         media_prefix = make_media_prefix(note_item)
-        for pic_num, pic in enumerate(image_list, start=1):
+        photo_num = 0
+        live_num = 0
+
+        for image_position, pic in enumerate(image_list, start=1):
+            if pic.get("stream"):
+                live_num += 1
+                media_suffix = f"l{live_num:03d}"
+            else:
+                photo_num += 1
+                media_suffix = f"p{photo_num:03d}"
+
             url = pic.get("url_default") or pic.get("url") or ""
             if getattr(config, "XHS_DOWNLOAD_ORIGINAL_IMAGES", True):
                 url = build_xhs_original_image_url(url)
@@ -644,10 +654,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 complete = False
                 utils.logger.error(
                     "[XiaoHongShuCrawler.get_note_images] "
-                    f"Unknown image format for note {note_id}, image {pic_num}"
+                    f"Unknown image format for note {note_id}, image {image_position}"
                 )
                 continue
-            extension_file_name = f"{media_prefix}_p{pic_num:03d}{extension}"
+            extension_file_name = f"{media_prefix}_{media_suffix}{extension}"
             await xhs_store.update_xhs_note_image(note_id, content, extension_file_name)
         return complete
 
@@ -675,12 +685,14 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
         complete = True
         media_prefix = make_media_prefix(note_item)
+        video_marker = "v" if note_item.get("type") == "video" else "l"
+
         for video_num, url in enumerate(videos, start=1):
             content = await self.xhs_client.get_note_media(url)
             await asyncio.sleep(random.random())
             if content is None:
                 complete = False
                 continue
-            extension_file_name = f"{media_prefix}_v{video_num:03d}.mp4"
+            extension_file_name = f"{media_prefix}_{video_marker}{video_num:03d}.mp4"
             await xhs_store.update_xhs_note_video(note_id, content, extension_file_name)
         return complete
