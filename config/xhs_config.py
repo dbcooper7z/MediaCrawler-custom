@@ -32,6 +32,10 @@ XHS_SPECIFIED_NOTE_URL_LIST = [
 # Specify the creator URL list, which needs to carry xsec_token and xsec_source parameters.
 
 XHS_CREATOR_ID_LIST = [
-    "https://www.xiaohongshu.com/user/profile/5f58bd990000000001003753?xsec_token=ABYVg1evluJZZzpMX-VWzchxQ1qSNVW3r-jOEnKqMcgZw=&xsec_source=pc_search"
+    "https://www.xiaohongshu.com/user/profile/5de202de000000000100b7db",
+    "https://www.xiaohongshu.com/user/profile/5e5a60a0000000000100840a",
+    "https://www.xiaohongshu.com/user/profile/5a92bd084eacab3c69ff6f68",
+    "https://www.xiaohongshu.com/user/profile/595021805e87e71c94d3e4f3"
+    # ?xsec_token=ABYVg1evluJZZzpMX-VWzchxQ1qSNVW3r-jOEnKqMcgZw=&xsec_source=pc_search
     # ........................
 ]

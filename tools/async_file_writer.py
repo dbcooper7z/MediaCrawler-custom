@@ -21,6 +21,7 @@ import csv
 import json
 import os
 import pathlib
+import re
 from typing import Dict, List
 import aiofiles
 import config
@@ -36,9 +37,15 @@ class AsyncFileWriter:
 
     def _get_file_path(self, file_type: str, item_type: str) -> str:
         if config.SAVE_DATA_PATH:
-            base_path = f"{config.SAVE_DATA_PATH}/{self.platform}/{file_type}"
+            root_path = f"{config.SAVE_DATA_PATH}/{self.platform}"
         else:
-            base_path = f"data/{self.platform}/{file_type}"
+            root_path = f"data/{self.platform}"
+        if self.platform == "xhs" and self.crawler_type == "creator":
+            creator_name = getattr(config, "XHS_CURRENT_CREATOR_NAME", "unknown_creator")
+            creator_name = re.sub(r'[\x00-\x1f/:*?"<>|]', "_", str(creator_name))
+            creator_name = creator_name.strip(" ._")[:80] or "unknown_creator"
+            root_path = f"{root_path}/{creator_name}"
+        base_path = f"{root_path}/{file_type}"
         pathlib.Path(base_path).mkdir(parents=True, exist_ok=True)
         file_name = f"{self.crawler_type}_{item_type}_{utils.get_current_date()}.{file_type}"
         return f"{base_path}/{file_name}"

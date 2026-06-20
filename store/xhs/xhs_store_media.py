@@ -22,6 +22,7 @@
 # @Time    : 2024/7/11 22:35
 # @Desc    : Xiaohongshu media storage
 import pathlib
+import re
 from typing import Dict
 
 import aiofiles
@@ -31,12 +32,17 @@ from tools import utils
 import config
 
 
+def get_creator_media_path(media_type: str) -> str:
+    root = pathlib.Path(config.SAVE_DATA_PATH or "data") / "xhs"
+    creator_name = getattr(config, "XHS_CURRENT_CREATOR_NAME", "unknown_creator")
+    creator_name = re.sub(r'[\x00-\x1f/:*?"<>|]', "_", str(creator_name))
+    creator_name = creator_name.strip(" ._")[:80] or "unknown_creator"
+    return str(root / creator_name / media_type)
+
+
 class XiaoHongShuImage(AbstractStoreImage):
     def __init__(self):
-        if config.SAVE_DATA_PATH:
-            self.image_store_path = f"{config.SAVE_DATA_PATH}/xhs/images"
-        else:
-            self.image_store_path = "data/xhs/images"
+        self.image_store_path = get_creator_media_path("images")
 
     async def store_image(self, image_content_item: Dict):
         """
@@ -61,7 +67,7 @@ class XiaoHongShuImage(AbstractStoreImage):
         Returns:
 
         """
-        return f"{self.image_store_path}/{notice_id}/{extension_file_name}"
+        return f"{self.image_store_path}/{extension_file_name}"
 
     async def save_image(self, notice_id: str, pic_content: str, extension_file_name):
         """
@@ -75,7 +81,7 @@ class XiaoHongShuImage(AbstractStoreImage):
         Returns:
 
         """
-        pathlib.Path(self.image_store_path + "/" + notice_id).mkdir(parents=True, exist_ok=True)
+        pathlib.Path(self.image_store_path).mkdir(parents=True, exist_ok=True)
         save_file_name = self.make_save_file_name(notice_id, extension_file_name)
         async with aiofiles.open(save_file_name, 'wb') as f:
             await f.write(pic_content)
@@ -84,10 +90,7 @@ class XiaoHongShuImage(AbstractStoreImage):
 
 class XiaoHongShuVideo(AbstractStoreVideo):
     def __init__(self):
-        if config.SAVE_DATA_PATH:
-            self.video_store_path = f"{config.SAVE_DATA_PATH}/xhs/videos"
-        else:
-            self.video_store_path = "data/xhs/videos"
+        self.video_store_path = get_creator_media_path("videos")
 
     async def store_video(self, video_content_item: Dict):
         """
@@ -112,7 +115,7 @@ class XiaoHongShuVideo(AbstractStoreVideo):
         Returns:
 
         """
-        return f"{self.video_store_path}/{notice_id}/{extension_file_name}"
+        return f"{self.video_store_path}/{extension_file_name}"
 
     async def save_video(self, notice_id: str, video_content: str, extension_file_name):
         """
@@ -126,7 +129,7 @@ class XiaoHongShuVideo(AbstractStoreVideo):
         Returns:
 
         """
-        pathlib.Path(self.video_store_path + "/" + notice_id).mkdir(parents=True, exist_ok=True)
+        pathlib.Path(self.video_store_path).mkdir(parents=True, exist_ok=True)
         save_file_name = self.make_save_file_name(notice_id, extension_file_name)
         async with aiofiles.open(save_file_name, 'wb') as f:
             await f.write(video_content)

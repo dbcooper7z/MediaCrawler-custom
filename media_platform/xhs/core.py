@@ -18,10 +18,16 @@
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
 import asyncio
+import json
 import os
 import random
+import re
 from asyncio import Task
+from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from playwright.async_api import (
     BrowserContext,
@@ -37,6 +43,7 @@ from base.base_crawler import AbstractCrawler
 from model.m_xiaohongshu import NoteUrlInfo, CreatorUrlInfo
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import xhs as xhs_store
+from store.xhs.creator_folder import get_creator_folder
 from tools import utils
 from tools.cdp_browser import CDPBrowserManager
 from var import crawler_type_var, source_keyword_var
@@ -46,6 +53,99 @@ from .exception import DataFetchError, NoteNotFoundError
 from .field import SearchSortType
 from .help import parse_note_info_from_note_url, parse_creator_info_from_url, get_search_id
 from .login import XiaoHongShuLogin
+
+
+def make_media_prefix(note_item: Dict) -> str:
+    title = (
+        note_item.get("title")
+        or note_item.get("desc")
+        or note_item.get("note_id")
+        or "untitled"
+    )
+    title = re.sub(r'[\x00-\x1f/:*?"<>|]', "_", str(title))
+    title = re.sub(r"\s+", " ", title).strip(" ._")[:80] or "untitled"
+
+    timestamp = note_item.get("time") or 0
+    try:
+        timestamp = float(timestamp)
+        if timestamp > 10_000_000_000:
+            timestamp /= 1000
+        date_text = datetime.fromtimestamp(
+            timestamp, ZoneInfo("Asia/Shanghai")
+        ).strftime("%Y%m%d")
+    except (TypeError, ValueError, OSError):
+        date_text = "unknown_date"
+    return f"{date_text}_{title}"
+
+
+def load_downloaded_note_ids(user_id: str) -> set[str]:
+    root = Path(config.SAVE_DATA_PATH or "data") / "xhs"
+    downloaded_ids = set()
+    if not root.exists():
+        return downloaded_ids
+
+    for jsonl_path in root.rglob("creator_contents_*.jsonl"):
+        try:
+            with jsonl_path.open("r", encoding="utf-8") as file:
+                for line in file:
+                    try:
+                        item = json.loads(line)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    if str(item.get("user_id") or "") == str(user_id):
+                        note_id = str(item.get("note_id") or "")
+                        if note_id:
+                            downloaded_ids.add(note_id)
+        except OSError as exc:
+            utils.logger.warning(
+                f"[load_downloaded_note_ids] Cannot read {jsonl_path}: {exc}"
+            )
+    return downloaded_ids
+
+
+def set_current_creator_from_note(note_item: Dict) -> None:
+    user = note_item.get("user") or {}
+    user_id = user.get("user_id") or note_item.get("user_id")
+    nickname = user.get("nickname") or user.get("nick_name") or ""
+    if user_id:
+        folder = get_creator_folder(user_id, nickname)
+        config.XHS_CURRENT_CREATOR_NAME = folder.name
+
+
+def build_xhs_original_image_url(url: str) -> str:
+    if not url:
+        return ""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if host == "sns-img-bd.xhscdn.com":
+        return url
+    parts = parsed.path.lstrip("/").split("/")
+    if "sns-webpic" not in host or len(parts) < 3:
+        return url
+    token = "/".join(parts[2:]).split("!", 1)[0].split("?", 1)[0]
+    return f"https://sns-img-bd.xhscdn.com/{token}" if token else url
+
+
+def detect_image_extension(content: bytes) -> Optional[str]:
+    if content.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return ".webp"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if content.startswith(b"BM"):
+        return ".bmp"
+    if content.startswith((b"II*\x00", b"MM\x00*")):
+        return ".tiff"
+    if len(content) >= 12 and content[4:8] == b"ftyp":
+        brand = content[8:12]
+        if brand in {b"avif", b"avis"}:
+            return ".avif"
+        if brand in {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}:
+            return ".heic"
+    return None
 
 
 class XiaoHongShuCrawler(AbstractCrawler):
@@ -61,6 +161,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
         self.user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         self.cdp_manager = None
         self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
+        self.downloaded_note_ids: set[str] = set()
 
     async def start(self) -> None:
         playwright_proxy_format, httpx_proxy_format = None, None
@@ -194,6 +295,12 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 creator_info: CreatorUrlInfo = parse_creator_info_from_url(creator_url)
                 utils.logger.info(f"[XiaoHongShuCrawler.get_creators_and_notes] Parse creator URL info: {creator_info}")
                 user_id = creator_info.user_id
+                self.downloaded_note_ids = load_downloaded_note_ids(user_id)
+                utils.logger.info(
+                    "[XiaoHongShuCrawler.get_creators_and_notes] "
+                    f"Loaded {len(self.downloaded_note_ids)} completed notes "
+                    f"for creator {user_id}"
+                )
 
                 # get creator detail info from web html content
                 createor_info: Dict = await self.xhs_client.get_creator_info(
@@ -202,7 +309,14 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     xsec_source=creator_info.xsec_source
                 )
                 if createor_info:
+                    nickname = (createor_info.get("basicInfo") or {}).get("nickname") or ""
+                    creator_folder = get_creator_folder(user_id, nickname)
+                    config.XHS_CURRENT_CREATOR_NAME = creator_folder.name
                     await xhs_store.save_creator(user_id, creator=createor_info)
+                else:
+                    # Do not persist this provisional ID folder. A note detail may
+                    # still provide the nickname before media is stored.
+                    config.XHS_CURRENT_CREATOR_NAME = user_id
             except ValueError as e:
                 utils.logger.error(f"[XiaoHongShuCrawler.get_creators_and_notes] Failed to parse creator URL: {e}")
                 continue
@@ -226,7 +340,20 @@ class XiaoHongShuCrawler(AbstractCrawler):
             await self.batch_get_note_comments(note_ids, xsec_tokens)
 
     async def fetch_creator_notes_detail(self, note_list: List[Dict]):
-        """Concurrently obtain the specified post list and save the data"""
+        """Download notes absent from JSONL and mark only complete notes."""
+        pending_notes = [
+            note for note in note_list
+            if str(note.get("note_id") or "") not in self.downloaded_note_ids
+        ]
+        skipped = len(note_list) - len(pending_notes)
+        if skipped:
+            utils.logger.info(
+                "[XiaoHongShuCrawler.fetch_creator_notes_detail] "
+                f"Skip {skipped} notes already completed in JSONL"
+            )
+        if not pending_notes:
+            return
+
         semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
         task_list = [
             self.get_note_detail_async_task(
@@ -234,14 +361,26 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 xsec_source=post_item.get("xsec_source"),
                 xsec_token=post_item.get("xsec_token"),
                 semaphore=semaphore,
-            ) for post_item in note_list
+            ) for post_item in pending_notes
         ]
 
         note_details = await asyncio.gather(*task_list)
         for note_detail in note_details:
-            if note_detail:
-                await xhs_store.update_xhs_note(note_detail)
+            if not note_detail:
+                continue
+            note_id = str(note_detail.get("note_id") or "")
+            try:
+                set_current_creator_from_note(note_detail)
+                # JSONL is the completion marker, so write it last.
                 await self.get_notice_media(note_detail)
+                await xhs_store.update_xhs_note(note_detail)
+                if note_id:
+                    self.downloaded_note_ids.add(note_id)
+            except Exception as exc:
+                utils.logger.exception(
+                    "[XiaoHongShuCrawler.fetch_creator_notes_detail] "
+                    f"Note {note_id} remains pending: {exc}"
+                )
 
     async def get_specified_notes(self):
         """Get the information and comments of the specified post
@@ -463,59 +602,85 @@ class XiaoHongShuCrawler(AbstractCrawler):
         if not config.ENABLE_GET_MEIDAS:
             utils.logger.info(f"[XiaoHongShuCrawler.get_notice_media] Crawling image mode is not enabled")
             return
-        await self.get_note_images(note_detail)
-        await self.get_notice_video(note_detail)
+        images_complete = await self.get_note_images(note_detail)
+        videos_complete = await self.get_notice_video(note_detail)
+        if not images_complete or not videos_complete:
+            raise DataFetchError(
+                f"media download incomplete for note {note_detail.get('note_id')}"
+            )
 
-    async def get_note_images(self, note_item: Dict):
+    async def get_note_images(self, note_item: Dict) -> bool:
         """Get note images. Please use get_notice_media
 
         Args:
             note_item: Note item dictionary
         """
         if not config.ENABLE_GET_MEIDAS:
-            return
+            return True
+        # A video note's image_list contains covers and preview frames.
+        if note_item.get("type") == "video":
+            return True
         note_id = note_item.get("note_id")
         image_list: List[Dict] = note_item.get("image_list", [])
-
-        for img in image_list:
-            if img.get("url_default") != "":
-                img.update({"url": img.get("url_default")})
-
         if not image_list:
-            return
-        picNum = 0
-        for pic in image_list:
-            url = pic.get("url")
+            return True
+
+        complete = True
+        media_prefix = make_media_prefix(note_item)
+        for pic_num, pic in enumerate(image_list, start=1):
+            url = pic.get("url_default") or pic.get("url") or ""
+            if getattr(config, "XHS_DOWNLOAD_ORIGINAL_IMAGES", True):
+                url = build_xhs_original_image_url(url)
             if not url:
+                complete = False
                 continue
             content = await self.xhs_client.get_note_media(url)
             await asyncio.sleep(random.random())
             if content is None:
+                complete = False
                 continue
-            extension_file_name = f"{picNum}.jpg"
-            picNum += 1
+            extension = detect_image_extension(content)
+            if not extension:
+                complete = False
+                utils.logger.error(
+                    "[XiaoHongShuCrawler.get_note_images] "
+                    f"Unknown image format for note {note_id}, image {pic_num}"
+                )
+                continue
+            extension_file_name = f"{media_prefix}_p{pic_num:03d}{extension}"
             await xhs_store.update_xhs_note_image(note_id, content, extension_file_name)
+        return complete
 
-    async def get_notice_video(self, note_item: Dict):
+    async def get_notice_video(self, note_item: Dict) -> bool:
         """Get note videos. Please use get_notice_media
 
         Args:
             note_item: Note item dictionary
         """
         if not config.ENABLE_GET_MEIDAS:
-            return
+            return True
         note_id = note_item.get("note_id")
-
         videos = xhs_store.get_video_url_arr(note_item)
-
         if not videos:
-            return
-        videoNum = 0
-        for url in videos:
+            if note_item.get("type") == "video":
+                return False
+            live_expected = any(
+                image.get("stream")
+                for image in note_item.get("image_list") or []
+            )
+            return not (
+                getattr(config, "XHS_DOWNLOAD_LIVE_PHOTOS", True)
+                and live_expected
+            )
+
+        complete = True
+        media_prefix = make_media_prefix(note_item)
+        for video_num, url in enumerate(videos, start=1):
             content = await self.xhs_client.get_note_media(url)
             await asyncio.sleep(random.random())
             if content is None:
+                complete = False
                 continue
-            extension_file_name = f"{videoNum}.mp4"
-            videoNum += 1
+            extension_file_name = f"{media_prefix}_v{video_num:03d}.mp4"
             await xhs_store.update_xhs_note_video(note_id, content, extension_file_name)
+        return complete

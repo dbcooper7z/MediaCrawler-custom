@@ -209,23 +209,32 @@ class XiaoHongShuClient(AbstractApiClient, ProxyRefreshMixin):
         await self._refresh_proxy_if_expired()
 
         async with make_async_client(proxy=self.proxy) as client:
-            try:
-                response = await client.request("GET", url, timeout=self.timeout)
-                response.raise_for_status()
-                if not response.reason_phrase == "OK":
-                    utils.logger.error(
-                        f"[XiaoHongShuClient.get_note_media] request {url} err, res:{response.text}"
+            headers = {
+                "User-Agent": self.headers.get("user-agent", ""),
+                "Referer": f"{self._domain}/",
+                "Accept": "*/*",
+            }
+            for attempt in range(1, 4):
+                try:
+                    response = await client.request(
+                        "GET",
+                        url,
+                        headers=headers,
+                        timeout=self.timeout,
+                        follow_redirects=True,
                     )
-                    return None
-                else:
-                    return response.content
-            except (
-                httpx.HTTPError
-            ) as exc:  # some wrong when call httpx.request method, such as connection error, client error, server error or response status code is not 2xx
-                utils.logger.error(
-                    f"[XiaoHongShuClient.get_aweme_media] {exc.__class__.__name__} for {exc.request.url} - {exc}"
-                )  # Keep original exception type name for developer debugging
-                return None
+                    response.raise_for_status()
+                    if response.content:
+                        return response.content
+                    raise httpx.ResponseError("empty media response")
+                except httpx.HTTPError as exc:
+                    utils.logger.warning(
+                        "[XiaoHongShuClient.get_note_media] "
+                        f"attempt {attempt}/3 failed for {url}: {exc}"
+                    )
+                    if attempt < 3:
+                        await asyncio.sleep(attempt)
+            return None
 
     async def query_self(self) -> Optional[Dict]:
         """

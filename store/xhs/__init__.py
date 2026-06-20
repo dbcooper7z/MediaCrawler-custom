@@ -28,6 +28,7 @@ from var import source_keyword_var
 
 from .xhs_store_media import *
 from ._store_impl import *
+from .creator_folder import get_creator_folder
 
 
 class XhsStoreFactory:
@@ -50,38 +51,84 @@ class XhsStoreFactory:
         return store_class()
 
 
+def _normalize_media_url(url: str) -> str:
+    url = str(url or "").replace("\\u002F", "/")
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith("http://"):
+        return "https://" + url[len("http://"):]
+    return url
+
+
+def _best_stream_url(stream: Dict) -> str:
+    candidates = []
+    for codec in ("h264", "h265"):
+        items = stream.get(codec) or []
+        if isinstance(items, dict):
+            items = [items]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("master_url") or item.get("masterUrl")
+            backups = item.get("backup_urls") or item.get("backupUrls") or []
+            url = url or (backups[0] if backups else "")
+            if not url:
+                continue
+            try:
+                width = int(item.get("width") or 0)
+                height = int(item.get("height") or 0)
+                bitrate = int(
+                    item.get("video_bitrate")
+                    or item.get("videoBitrate")
+                    or item.get("avg_bitrate")
+                    or item.get("avgBitrate")
+                    or 0
+                )
+                size = int(item.get("size") or 0)
+            except (TypeError, ValueError):
+                width = height = bitrate = size = 0
+            candidates.append((width * height, bitrate, size, url))
+    if not candidates:
+        return ""
+    return _normalize_media_url(max(candidates, key=lambda item: item[:3])[3])
+
+
 def get_video_url_arr(note_item: Dict) -> List:
-    """
-    Get video url array
-    Args:
-        note_item:
+    """Return an origin video or the motion parts of a Live Photo note."""
+    if note_item.get("type") == "video":
+        video = note_item.get("video") or {}
+        consumer = video.get("consumer") or {}
+        origin_key = (
+            consumer.get("origin_video_key")
+            or consumer.get("originVideoKey")
+            or ""
+        )
+        if origin_key:
+            if str(origin_key).startswith(("http://", "https://", "//")):
+                return [_normalize_media_url(origin_key)]
+            return [
+                f"https://sns-video-bd.xhscdn.com/{str(origin_key).lstrip('/')}"
+            ]
 
-    Returns:
-
-    """
-    if note_item.get('type') != 'video':
+        stream = (video.get("media") or {}).get("stream") or {}
+        fallback = _best_stream_url(stream)
+        if fallback:
+            utils.logger.info(
+                "[store.xhs.get_video_url_arr] The web API did not expose an "
+                "origin video; selected the highest-quality playback stream"
+            )
+            return [fallback]
         return []
 
-    video_dict = note_item.get('video')
-    if not video_dict:
+    if not getattr(config, "XHS_DOWNLOAD_LIVE_PHOTOS", True):
         return []
 
-    videoArr = []
-    consumer = video_dict.get('consumer', {})
-    originVideoKey = consumer.get('origin_video_key', '')
-    if originVideoKey == '':
-        originVideoKey = consumer.get('originVideoKey', '')
-    # Fallback with watermark
-    if originVideoKey == '':
-        media = video_dict.get('media', {})
-        stream = media.get('stream', {})
-        videos = stream.get('h264')
-        if type(videos).__name__ == 'list':
-            videoArr = [v.get('master_url') for v in videos]
-    else:
-        videoArr = [f"http://sns-video-bd.xhscdn.com/{originVideoKey}"]
-
-    return videoArr
+    live_urls = []
+    for image in note_item.get("image_list") or []:
+        url = _best_stream_url(image.get("stream") or {})
+        if url and url not in live_urls:
+            live_urls.append(url)
+    return live_urls
 
 
 async def update_xhs_note(note_item: Dict):
@@ -96,6 +143,11 @@ async def update_xhs_note(note_item: Dict):
     note_id = note_item.get("note_id")
     user_info = note_item.get("user", {})
     interact_info = note_item.get("interact_info", {})
+    creator_user_id = user_info.get("user_id") or note_item.get("user_id")
+    creator_nickname = user_info.get("nickname") or user_info.get("nick_name") or ""
+    if creator_user_id:
+        creator_folder = get_creator_folder(creator_user_id, creator_nickname)
+        config.XHS_CURRENT_CREATOR_NAME = creator_folder.name
     image_list: List[Dict] = note_item.get("image_list", [])
     tag_list: List[Dict] = note_item.get("tag_list", [])
 
