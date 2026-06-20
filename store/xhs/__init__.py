@@ -94,30 +94,17 @@ def _best_stream_url(stream: Dict) -> str:
 
 
 def get_video_url_arr(note_item: Dict) -> List:
-    """Return an origin video or the motion parts of a Live Photo note."""
+    """Return the best playback stream or the motion parts of a Live Photo note."""
     if note_item.get("type") == "video":
         video = note_item.get("video") or {}
-        consumer = video.get("consumer") or {}
-        origin_key = (
-            consumer.get("origin_video_key")
-            or consumer.get("originVideoKey")
-            or ""
-        )
-        if origin_key:
-            if str(origin_key).startswith(("http://", "https://", "//")):
-                return [_normalize_media_url(origin_key)]
-            return [
-                f"https://sns-video-bd.xhscdn.com/{str(origin_key).lstrip('/')}"
-            ]
-
         stream = (video.get("media") or {}).get("stream") or {}
-        fallback = _best_stream_url(stream)
-        if fallback:
+        playback_url = _best_stream_url(stream)
+        if playback_url:
             utils.logger.info(
-                "[store.xhs.get_video_url_arr] The web API did not expose an "
-                "origin video; selected the highest-quality playback stream"
+                "[store.xhs.get_video_url_arr] "
+                "Selected the highest-quality playback stream"
             )
-            return [fallback]
+            return [playback_url]
         return []
 
     if not getattr(config, "XHS_DOWNLOAD_LIVE_PHOTOS", True):

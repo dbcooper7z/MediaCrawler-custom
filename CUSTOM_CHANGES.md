@@ -49,3 +49,11 @@ for non-commercial learning and research.
   the mobile app cannot be reconstructed from the downloaded stream.
 - The current web API frequently omits `originVideoKey` for regular videos. In
   that case the downloader uses the highest-quality playback stream available.
+
+## Disable XHS origin-video attempts
+
+- Ordinary videos no longer try `originVideoKey`.
+- The downloader directly selects the highest-quality playback stream.
+- This avoids failed origin-video requests and reduces crawl time.
+- Live Photo downloading is unchanged.
+
